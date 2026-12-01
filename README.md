@@ -296,10 +296,11 @@ chmod 600 ~/momentum.env
 
 Then `crontab -e` and schedule the monthly run. It calls `run_monthly.sh`, which
 runs the test suite first and only fetches prices and sends the signal if the
-suite passes (times are UTC on a stock droplet):
+suite passes (times are UTC on a stock droplet). It runs on the 2nd because on
+the 1st the feed may not yet have published the month-end close:
 
 ```cron
-0 9 1 * * . $HOME/momentum.env && $HOME/momentum/run_monthly.sh uk >> $HOME/momentum-cron.log 2>&1
+0 9 2 * * . $HOME/momentum.env && $HOME/momentum/run_monthly.sh uk >> $HOME/momentum-cron.log 2>&1
 ```
 
 `run_monthly.sh` is the pre-flight gate: because the signal drives real money,

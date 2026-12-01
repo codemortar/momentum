@@ -58,6 +58,25 @@ def last_completed_month_end(index: pd.DatetimeIndex) -> pd.Timestamp:
     return actionable[-1]
 
 
+def missing_month_end_days(index: pd.DatetimeIndex, as_of: pd.Timestamp) -> list[pd.Timestamp]:
+    """Weekdays after `as_of` in its month with no data. Non-empty means either a
+    holiday or a feed that skipped the true month-end (we can't tell which)."""
+    month_end = as_of + pd.offsets.MonthEnd(0)
+    weekdays = pd.bdate_range(as_of + pd.Timedelta(days=1), month_end)
+    return [d for d in weekdays if d not in index]
+
+
+def stale_data_warning(missing: list[pd.Timestamp]) -> str | None:
+    if not missing:
+        return None
+    days = ", ".join(d.strftime("%a %d %b") for d in missing)
+    return (
+        f"WARNING: no prices for {days}. Unless that was a market holiday, the "
+        "price feed skipped the real month-end and this signal is stale: re-run "
+        "fetch --refresh and signal before trading."
+    )
+
+
 def evaluate(universe: Universe) -> tuple[list[SignalReport], pd.Timestamp, pd.DataFrame]:
     prices = data.load_prices(universe)
     as_of = last_completed_month_end(prices.index)
@@ -211,14 +230,19 @@ def compose_email(
     snapshot: list[str] | None = None,
     punt: list[str] | None = None,
     screen: list[str] | None = None,
+    warning: str | None = None,
 ) -> tuple[str, str]:
     """Build (subject, plain-text body). Pure, so tests can pin the wording."""
     if changes:
         subject = f"Momentum ({universe_name}): ACTION — {len(changes)} signal(s) changed"
     else:
         subject = f"Momentum ({universe_name}): no change"
+    if warning:
+        subject = f"[CHECK DATA] {subject}"
 
     lines = [f"Signals as of month-end {as_of}.", ""]
+    if warning:
+        lines += [warning, ""]
     if changes:
         lines.append("ACTIONS — if the changed strategy is the one you follow:")
         for strategy, old_ticker, new_ticker in changes:
@@ -302,6 +326,9 @@ def run_signal(universe_name: str, notify: bool) -> int:
 
     print(f"Signals for universe '{universe.name}' as of month-end {as_of.date()}")
     print(f"(data cached: {data.cache_date(universe)})\n")
+    warning = stale_data_warning(missing_month_end_days(truncated.index, as_of))
+    if warning:
+        print(warning + "\n")
 
     changes: list[tuple[str, str, str]] = []  # (strategy, old_ticker, new_ticker)
     for r in reports:
@@ -325,7 +352,7 @@ def run_signal(universe_name: str, notify: bool) -> int:
         )
 
     if notify:
-        _deliver(universe, reports, changes, as_of, truncated)
+        _deliver(universe, reports, changes, as_of, truncated, warning)
 
     return 0
 
@@ -336,6 +363,7 @@ def _deliver(
     changes: list[tuple[str, str, str]],
     as_of: pd.Timestamp,
     prices: pd.DataFrame,
+    warning: str | None = None,
 ) -> None:
     """Email if configured; macOS notification otherwise or on email failure."""
     followed = os.environ.get("MOMENTUM_STRATEGY")
@@ -377,6 +405,7 @@ def _deliver(
             snapshot=market_snapshot(prices, universe),
             punt=punt_lines,
             screen=screen_lines,
+            warning=warning,
         )
         try:
             send_email_sendgrid(cfg, subject, body)

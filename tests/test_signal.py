@@ -13,6 +13,8 @@ from momentum.signal import (
     email_config_from_env,
     filter_to_followed,
     last_completed_month_end,
+    missing_month_end_days,
+    stale_data_warning,
     strategy_explanations,
 )
 
@@ -31,6 +33,23 @@ def test_full_month_of_data_still_waits_for_next_day():
     index = pd.bdate_range("2025-06-02", "2026-03-31")
     got = last_completed_month_end(index)
     assert got == pd.Timestamp("2026-02-27")
+
+
+def test_feed_that_skipped_the_month_end_is_flagged():
+    # The 1 Dec 2026 run: the feed had a partial 1 Dec bar but not Mon 30 Nov,
+    # so Fri 27 Nov passed as November's month-end.
+    index = pd.bdate_range("2026-06-01", "2026-12-01").drop(pd.Timestamp("2026-11-30"))
+    as_of = last_completed_month_end(index)
+    assert as_of == pd.Timestamp("2026-11-27")
+    assert missing_month_end_days(index, as_of) == [pd.Timestamp("2026-11-30")]
+    assert "Mon 30 Nov" in stale_data_warning(missing_month_end_days(index, as_of))
+
+
+def test_complete_month_end_is_not_flagged():
+    index = pd.bdate_range("2026-06-01", "2026-12-01")
+    as_of = last_completed_month_end(index)
+    assert missing_month_end_days(index, as_of) == []
+    assert stale_data_warning([]) is None
 
 
 # --- Email delivery -----------------------------------------------------------
@@ -149,3 +168,9 @@ def test_email_config_requires_all_three_env_vars(monkeypatch):
     cfg = email_config_from_env()
     assert cfg is not None
     assert cfg.to_addr == "me@example.com"
+
+
+def test_email_leads_with_stale_data_warning():
+    subject, body = compose_email("uk", REPORTS, [], "2026-11-27", warning="WARNING: x")
+    assert subject.startswith("[CHECK DATA]")
+    assert body.splitlines()[2] == "WARNING: x"
